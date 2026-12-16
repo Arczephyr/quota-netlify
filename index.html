@@ -79,7 +79,7 @@ function findPair(o, path = '', depth = 0) {
   return null;
 }
 const KEYS = /credit|usage|limit|quota|band|plan|billing|period|capab/i;
-const keyList = o => Object.keys(o || {}).filter(k => KEYS.test(k)).join(', ') || 'aucun';
+const keyList = o => Object.keys(o || {}).filter(k => KEYS.test(k)).sort((a, b) => /credit/i.test(b) - /credit/i.test(a) || /^ai_/i.test(a) - /^ai_/i.test(b)).join(', ') || 'aucun';
 
 // Lecture directe depuis le navigateur : le jeton reste sur cet appareil.
 async function direct(token) {
@@ -93,7 +93,14 @@ async function direct(token) {
   const acc = accounts[0];
   if (!acc) throw new Error('Aucun compte trouvé.');
   const notes = ['champs compte : ' + keyList(acc)];
-  const credits = Object.keys(acc).filter(k => /credit/i.test(k)).map(k => findPair(acc[k], k)).find(Boolean);
+  // Champs à plat du type credits_used / credits_included (hors limites IA).
+  const flat = (() => {
+    const ks = Object.keys(acc).filter(k => /credit/i.test(k) && !/^ai_/i.test(k) && acc[k] !== null && acc[k] !== '' && isFinite(+acc[k]));
+    const u = ks.find(k => /used|usage|consumed|spent/i.test(k));
+    const i = ks.find(k => /included|limit|quota|total|allowance|allotment/i.test(k) && +acc[k] > 0);
+    return u && i ? { o: acc, used: +acc[u], included: +acc[i] } : null;
+  })();
+  const credits = flat || Object.keys(acc).filter(k => /credit/i.test(k)).map(k => findPair(acc[k], k)).find(Boolean);
   if (credits) {
     const c = credits.o;
     return { metric: 'Crédits', unit: 'crédits', used: credits.used, included: credits.included,
