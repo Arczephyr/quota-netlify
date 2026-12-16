@@ -68,7 +68,7 @@ function render(x) {
   $('cap').textContent = x.opMode ? (reserve || 'Mois épuisé · réserve de secours' + (x.opSince ? ' depuis le ' + dfmt(x.opSince) : '')) : full ? 'Plafond atteint' : hits ? 'Plafond le ' + dfmt(cap) : 'OK jusqu’au ' + dfmt(end);
   $('w').classList.toggle('warn', !!hits || !!x.opMode);
   $('ops').textContent = x.opMode && !x.ops ? 'Reste des 30 crédits de secours : voir Netlify › Usage and billing' : x.ops ? `Réserve de secours : ${x.ops.estimate ? '≈ ' : ''}${fmt(x.ops.left, 1)} / ${fmt(x.ops.total)} crédits restants` : '';
-  $('upd').textContent = (x.opsDiag ? x.opsDiag + ' · ' : '') + 'Lu à ' + now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) + (x.src ? ' · ' + x.src : '');
+  $('upd').textContent = 'Lu à ' + now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) + (x.src ? ' · ' + x.src : '');
 }
 
 const API = 'https://api.netlify.com/api/v1';
@@ -165,9 +165,7 @@ async function direct(token) {
       const since2 = acc.grace_topup_granted_at ? new Date(acc.grace_topup_granted_at) : null;
       return { metric: 'Crédits', unit: 'crédits', used: opMode ? plan : deploys * 15 + bwCredits, included: plan, start, end, ops,
         opMode, opSince: since2, estimate: !opMode,
-        opsDiag: notes.join(' · '),
-        src: (bwBytes != null ? 'visites : ' + fmt(bwBytes / 1e6, 1) + ' Mo ≈ ' + fmt(bwCredits, 2) + ' crédits · ' : '') + deploys + ' déploiement' + (deploys > 1 ? 's' : '') + ' en production × 15 depuis le ' + (since ? dfmt(since) : '?')
-          + ' (' + sites.length + ' site' + (sites.length > 1 ? 's' : '') + ', ' + failed + ' échoué' + (failed > 1 ? 's' : '') + ', période d’avant : ' + before + ')' };
+        src: bwBytes != null ? 'visites : ' + fmt(bwBytes / 1e6, 1) + ' Mo' : '' };
     } catch (e) { notes.push('déploiements : ' + e.message); }
     throw new Error('plafond ' + plan + ' crédits trouvé, conso introuvable · ' + notes.join(' · '));
   }
