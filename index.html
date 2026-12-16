@@ -59,7 +59,7 @@ function render(x) {
   $('fill').style.width = Math.min(pct, 100) + '%';
   $('cap').textContent = full ? 'Plafond atteint' : hits ? 'Plafond le ' + dfmt(cap) : 'OK jusqu’au ' + dfmt(end);
   $('w').classList.toggle('warn', !!hits);
-  $('upd').textContent = 'Lu à ' + now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  $('upd').textContent = 'Lu à ' + now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) + (x.src ? ' · ' + x.src : '');
 }
 
 const API = 'https://api.netlify.com/api/v1';
@@ -98,20 +98,31 @@ async function direct(token) {
   const plan = +acc.plan_credits > 0 ? +acc.plan_credits : null;
   const allKeys = o => o && typeof o === 'object' ? Object.keys(o).join(', ') || 'vide' : String(o);
 
-  // Formules à crédits : le plafond est plan_credits, la conso est à chercher dans /balance.
+  // Formules à crédits : le plafond est plan_credits, la conso est dans capabilities.credits ou /balance.
   if (plan) {
-    for (const ep of ['balance', 'subscription']) {
-      let d;
-      try { d = await get('/accounts/' + (acc.id || acc.slug) + '/' + ep); } catch (e) { notes.push(e.message); continue; }
-      const pair = findPair(d);
-      if (pair) return { metric: 'Crédits', unit: 'crédits', used: pair.used, included: pair.included, start, end };
-      const flatU = d && Object.keys(d).find(k => /used|usage|consumed|spent/i.test(k) && isFinite(+d[k]) && d[k] !== null);
-      if (flatU) return { metric: 'Crédits', unit: 'crédits', used: +d[flatU], included: plan, start, end };
-      const rem = d && Object.keys(d).find(k => /remaining|balance|available|left/i.test(k) && isFinite(+d[k]) && d[k] !== null);
-      if (rem) return { metric: 'Crédits', unit: 'crédits', used: Math.max(plan - +d[rem], 0), included: plan, start, end };
-      notes.push(ep + ' : ' + allKeys(d));
+    const num = v => typeof v === 'number' || (typeof v === 'string' && v.trim() !== '' && isFinite(+v));
+    const fromObj = (o, label) => {
+      if (o == null) { notes.push(label + ' : vide'); return null; }
+      if (typeof o !== 'object') {
+        if (num(o)) return { used: Math.max(plan - +o, 0), included: plan, src: label + ' (restant)' };
+        notes.push(label + ' : ' + typeof o); return null;
+      }
+      const pair = findPair(o);
+      if (pair) return { used: pair.used, included: pair.included, src: label + (pair.path ? '.' + pair.path : '') };
+      const ks = Object.keys(o);
+      const u = ks.find(k => /used|usage|consumed|spent/i.test(k) && num(o[k]));
+      if (u) return { used: +o[u], included: plan, src: label + '.' + u };
+      const r = ks.find(k => /remaining|balance|available|left/i.test(k) && num(o[k]));
+      if (r) return { used: Math.max(plan - +o[r], 0), included: plan, src: label + '.' + r + ' (restant)' };
+      notes.push(label + ' : ' + ks.map(k => k + (o[k] && typeof o[k] === 'object' ? '{' + Object.keys(o[k]).join(',') + '}' : '')).join(', '));
+      return null;
+    };
+    let got = fromObj((acc.capabilities || {}).credits, 'capabilities.credits');
+    if (!got) {
+      try { const d = await get('/accounts/' + (acc.id || acc.slug) + '/balance'); got = fromObj(d && 'balance' in d ? d.balance : d, 'balance'); }
+      catch (e) { notes.push(e.message); }
     }
-    notes.push('capabilities : ' + allKeys(acc.capabilities));
+    if (got) return { metric: 'Crédits', unit: 'crédits', used: got.used, included: got.included, start, end, src: got.src };
     throw new Error('plafond ' + plan + ' crédits trouvé, conso introuvable · ' + notes.join(' · '));
   }
 
