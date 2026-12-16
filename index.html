@@ -21,7 +21,9 @@ h1{margin:0;font:600 14px/1.2 "Inter Tight",sans-serif;color:var(--mut)}
 .bar{height:10px;border-radius:5px;background:var(--line);overflow:hidden}
 .bar i{display:block;height:100%;width:0;background:currentColor;border-radius:5px}
 #cap{margin:0;font:700 17px/1.25 "Inter Tight",sans-serif}
-#upd{margin:2px 0 0;font-size:12px;color:var(--mut)}
+#upd{margin:2px 0 0;font-size:12px;color:var(--mut);overflow-wrap:anywhere}
+.err #upd{font-size:13px;color:var(--ink)}
+.err #pct{display:none}
 form{display:none;gap:8px}.ask form{display:grid}.ask .bar,.ask #cap{display:none}
 input{width:100%;font:16px Inter,sans-serif;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
 button{min-height:44px;border:0;border-radius:10px;background:var(--ink);color:var(--card);font:600 16px Inter,sans-serif}
@@ -64,23 +66,49 @@ const API = 'https://api.netlify.com/api/v1';
 const store = { get: () => { try { return localStorage.getItem('nq-token'); } catch { return null; } },
   set: v => { try { v ? localStorage.setItem('nq-token', v) : localStorage.removeItem('nq-token'); } catch {} } };
 
+// Cherche dans l'objet compte un couple « utilisé / inclus » (crédits ou bande passante).
+const USED = ['used', 'usage', 'consumed', 'value', 'current'];
+const INCL = ['included', 'limit', 'quota', 'total', 'max', 'allowance', 'available'];
+function findPair(o, path = '', depth = 0) {
+  if (!o || typeof o !== 'object' || depth > 4) return null;
+  const k = Object.keys(o);
+  const u = k.find(x => USED.includes(x.toLowerCase()) && isFinite(+o[x]) && o[x] !== null);
+  const i = k.find(x => INCL.includes(x.toLowerCase()) && isFinite(+o[x]) && +o[x] > 0);
+  if (u && i) return { path, o, used: +o[u], included: +o[i] };
+  for (const x of k) { const r = findPair(o[x], path ? path + '.' + x : x, depth + 1); if (r) return r; }
+  return null;
+}
+const KEYS = /credit|usage|limit|quota|band|plan|billing|period|capab/i;
+const keyList = o => Object.keys(o || {}).filter(k => KEYS.test(k)).join(', ') || 'aucun';
+
 // Lecture directe depuis le navigateur : le jeton reste sur cet appareil.
 async function direct(token) {
   const get = async path => {
     const r = await fetch(API + path, { headers: { Authorization: 'Bearer ' + token } });
     if (r.status === 401) { store.set(null); throw new Error('Jeton refusé, recolle-le.'); }
-    if (!r.ok) throw new Error(path + ' → HTTP ' + r.status);
+    if (!r.ok) throw new Error(path.replace(/accounts\/[^/]+/, 'accounts/…') + ' → HTTP ' + r.status);
     return r.json();
   };
   const accounts = await get('/accounts');
   const acc = accounts[0];
   if (!acc) throw new Error('Aucun compte trouvé.');
-  const c = acc.credits || acc.credit_usage;
-  if (c && c.included != null && c.used != null)
-    return { metric: 'Crédits', unit: 'crédits', used: +c.used, included: +c.included,
-      start: c.period_start_date || acc.billing_period_start_date, end: c.period_end_date || acc.billing_period_end_date };
-  const bw = await get('/accounts/' + acc.slug + '/bandwidth');
-  return { metric: 'Bande passante', unit: 'Go', used: bw.used / 1e9, included: bw.included / 1e9, start: bw.period_start_date, end: bw.period_end_date };
+  const notes = ['champs compte : ' + keyList(acc)];
+  const credits = Object.keys(acc).filter(k => /credit/i.test(k)).map(k => findPair(acc[k], k)).find(Boolean);
+  if (credits) {
+    const c = credits.o;
+    return { metric: 'Crédits', unit: 'crédits', used: credits.used, included: credits.included,
+      start: c.period_start_date || c.period_start || acc.billing_period_start_date,
+      end: c.period_end_date || c.period_end || acc.billing_period_end_date };
+  }
+  try {
+    const bw = await get('/accounts/' + acc.slug + '/bandwidth');
+    if (bw && bw.included > 0)
+      return { metric: 'Bande passante', unit: 'Go', used: bw.used / 1e9, included: bw.included / 1e9, start: bw.period_start_date, end: bw.period_end_date };
+    notes.push('bande passante : ' + keyList(bw));
+  } catch (e) { notes.push(e.message); }
+  const any = findPair(acc);
+  if (any) notes.push('piste : ' + any.path);
+  throw new Error(notes.join(' · '));
 }
 
 // Sur Netlify, la fonction /api/usage garde le jeton côté serveur.
@@ -106,12 +134,12 @@ async function load() {
     if (token) x = await direct(token);
     else { try { x = await viaFunction(); } catch (e) { if (e.message === 'nofn') return ask(); throw e; } }
     if (!(x.included > 0)) throw new Error('quota inconnu');
-    $('w').classList.remove('ask');
+    $('w').classList.remove('ask', 'err');
     render(x);
   } catch (e) {
     if (!store.get() && /Jeton/.test(e.message)) return ask(e.message);
-    $('pct').textContent = '–';
-    $('sub').textContent = 'Lecture Netlify impossible';
+    $('w').classList.add('err');
+    $('sub').textContent = 'Lecture Netlify impossible — lis-moi le texte ci-dessous';
     $('cap').textContent = '';
     $('upd').textContent = String(e.message || e);
   }
