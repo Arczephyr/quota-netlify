@@ -55,9 +55,9 @@ function render(x) {
   const full = x.used >= x.included, hits = full || (cap && cap < end);
   $('t').textContent = x.metric === 'Crédits' ? 'Crédits Netlify' : 'Bande passante Netlify';
   $('pct').textContent = fmt(pct) + ' %';
-  $('sub').textContent = x.exceeded ? `${fmt(x.included)} ${x.unit} du mois utilisés` : `${fmt(x.used, 1)} / ${fmt(x.included)} ${x.unit}`;
+  $('sub').textContent = `${x.estimate ? '≈ ' : ''}${fmt(x.used, 1)} / ${fmt(x.included)} ${x.unit}`;
   $('fill').style.width = Math.min(pct, 100) + '%';
-  $('cap').textContent = x.exceeded ? 'Mois épuisé · réserve de secours jusqu’au ' + dfmt(end) : full ? 'Plafond atteint' : hits ? 'Plafond le ' + dfmt(cap) : 'OK jusqu’au ' + dfmt(end);
+  $('cap').textContent = full ? 'Plafond atteint' : hits ? 'Plafond le ' + dfmt(cap) : 'OK jusqu’au ' + dfmt(end);
   $('w').classList.toggle('warn', !!hits);
   $('upd').textContent = 'Lu à ' + now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) + (x.src ? ' · ' + x.src : '');
 }
@@ -96,41 +96,29 @@ async function direct(token) {
   const start = acc.current_usage_period_start || acc.current_billing_period_start;
   const end = acc.next_usage_period_start || acc.next_billing_period_start;
   const plan = +acc.plan_credits > 0 ? +acc.plan_credits : null;
-  const allKeys = o => o && typeof o === 'object' ? Object.keys(o).join(', ') || 'vide' : String(o);
 
-  // Formules à crédits : le plafond est plan_credits, la conso est dans capabilities.credits ou /balance.
+  // Formules à crédits : le plafond est plan_credits.
   if (plan) {
-    const num = v => typeof v === 'number' || (typeof v === 'string' && v.trim() !== '' && isFinite(+v));
-    const fromObj = (o, label) => {
-      if (o == null) { notes.push(label + ' : vide'); return null; }
-      if (typeof o !== 'object') {
-        if (num(o)) return { used: Math.max(plan - +o, 0), included: plan, src: label + ' (restant)' };
-        notes.push(label + ' : ' + typeof o); return null;
+    // L'API ne donne pas la vraie conso : on l'estime avec les déploiements en production
+    // de la période (15 crédits chacun selon la grille Netlify), le poste principal d'un petit site.
+    const since = start ? new Date(start) : null;
+    let deploys = 0;
+    try {
+      const sites = await get('/sites?filter=all&per_page=100');
+      for (const site of sites) {
+        for (let page = 1; page <= 5; page++) {
+          const ds = await get('/sites/' + site.id + '/deploys?per_page=100&page=' + page);
+          let older = false;
+          for (const d of ds) {
+            if (since && new Date(d.created_at) < since) { older = true; continue; }
+            if (d.context === 'production' && d.state === 'ready') deploys++;
+          }
+          if (older || ds.length < 100) break;
+        }
       }
-      const pair = findPair(o);
-      if (pair) return { used: pair.used, included: pair.included, src: label + (pair.path ? '.' + pair.path : '') + ' [' + pair.keys + ']' };
-      const ks = Object.keys(o);
-      const u = ks.find(k => /used|usage|consumed|spent/i.test(k) && num(o[k]));
-      if (u) return { used: +o[u], included: plan, src: label + '.' + u };
-      const r = ks.find(k => /remaining|balance|available|left/i.test(k) && num(o[k]));
-      if (r) return { used: Math.max(plan - +o[r], 0), included: plan, src: label + '.' + r + ' (restant)' };
-      notes.push(label + ' : ' + ks.map(k => k + (o[k] && typeof o[k] === 'object' ? '{' + Object.keys(o[k]).join(',') + '}' : '')).join(', '));
-      return null;
-    };
-    let got = fromObj((acc.capabilities || {}).credits, 'capabilities.credits');
-    if (!got) {
-      try { const d = await get('/accounts/' + (acc.id || acc.slug) + '/balance'); got = fromObj(d && 'balance' in d ? d.balance : d, 'balance'); }
-      catch (e) { notes.push(e.message); }
-    }
-    const ex = [acc.usages_exceeded, acc.configurable_limits_exceeded, acc.sites_with_usage_exceeded];
-    const full = v => Array.isArray(v) ? v.length > 0 : v && typeof v === 'object' ? Object.keys(v).length > 0 : !!v;
-    const exceeded = ex.some(full);
-    let raw = '';
-    try { raw += ' · exceeded=' + JSON.stringify({ u: acc.usages_exceeded, c: acc.configurable_limits_exceeded, s: acc.sites_with_usage_exceeded }).slice(0, 300); } catch {}
-    try { raw += ' · credits=' + JSON.stringify((acc.capabilities || {}).credits).slice(0, 400); } catch {}
-    try { const d = await get('/accounts/' + (acc.id || acc.slug) + '/balance'); raw += ' · balance=' + JSON.stringify(d).slice(0, 300); } catch {}
-    if (exceeded) return { metric: 'Crédits', unit: 'crédits', used: plan, included: plan, start, end, exceeded: true, src: 'usages_exceeded' + raw };
-    if (got) return { metric: 'Crédits', unit: 'crédits', used: got.used, included: got.included, start, end, src: got.src + raw };
+      return { metric: 'Crédits', unit: 'crédits', used: deploys * 15, included: plan, start, end,
+        estimate: true, src: deploys + ' déploiement' + (deploys > 1 ? 's' : '') + ' en production × 15' };
+    } catch (e) { notes.push('déploiements : ' + e.message); }
     throw new Error('plafond ' + plan + ' crédits trouvé, conso introuvable · ' + notes.join(' · '));
   }
 
