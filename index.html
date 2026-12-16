@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Quota Netlify</title>
+<link rel="manifest" href="manifest.json">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#16191c">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#d5dbe0,#0e1012);--card:light-dark(#fff,#20252a);--ink:light-dark(#0b0d0f,#f2f4f6);--mut:light-dark(#56606a,#9aa5af);--line:light-dark(#c3cbd2,#3a434c);--red:#e8251a}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;min-height:100vh;display:grid;place-items:center;padding:12px;background:var(--bg);color:var(--ink);font:15px/1.35 Inter,system-ui,sans-serif}
+main{width:min(92vw,92vh,340px);aspect-ratio:1;background:var(--card);border-radius:28px;padding:22px;display:flex;flex-direction:column;justify-content:space-between;box-shadow:0 10px 30px #0003}
+.warn{background:var(--red);color:#fff;--mut:#ffe1de;--line:#ffffff55;--ink:#fff}
+h1{margin:0;font:600 14px/1.2 "Inter Tight",sans-serif;color:var(--mut)}
+#pct{margin:0;font:700 clamp(44px,18vw,72px)/1 "Inter Tight",sans-serif}
+#sub{margin:4px 0 0;color:var(--mut);font-size:13px}
+.bar{height:10px;border-radius:5px;background:var(--line);overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:currentColor;border-radius:5px}
+#cap{margin:0;font:700 17px/1.25 "Inter Tight",sans-serif}
+#upd{margin:2px 0 0;font-size:12px;color:var(--mut)}
+form{display:none;gap:8px}.ask form{display:grid}.ask .bar,.ask #cap{display:none}
+input{width:100%;font:16px Inter,sans-serif;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+button{min-height:44px;border:0;border-radius:10px;background:var(--ink);color:var(--card);font:600 16px Inter,sans-serif}
+button:focus-visible,input:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+</style>
+</head>
+<body>
+<main id="w">
+  <h1 id="t">Quota Netlify</h1>
+  <div><p id="pct">…</p><p id="sub">Connexion à Netlify…</p></div>
+  <div class="bar"><i id="fill"></i></div>
+  <form id="f"><input id="tok" type="password" autocomplete="off" placeholder="Colle ton jeton Netlify" aria-label="Jeton Netlify" required><button>Enregistrer</button></form>
+  <div><p id="cap"></p><p id="upd"></p></div>
+</main>
+<script>
+{
+const $ = id => document.getElementById(id);
+const DAY = 864e5;
+const fmt = (n, d = 0) => n.toLocaleString('fr-FR', { maximumFractionDigits: d });
+const dfmt = d => d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+
+function render(x) {
+  const now = new Date();
+  const start = x.start ? new Date(x.start) : new Date(now.getFullYear(), now.getMonth(), 1);
+  const end = x.end ? new Date(x.end) : new Date(now.getFullYear(), now.getMonth() + 1, 1);
+  const rate = x.used / Math.max((now - start) / DAY, 0.5);
+  const pct = x.used / x.included * 100;
+  const cap = rate > 0 ? new Date(now.getTime() + (x.included - x.used) / rate * DAY) : null;
+  const full = x.used >= x.included, hits = full || (cap && cap < end);
+  $('t').textContent = x.metric === 'Crédits' ? 'Crédits Netlify' : 'Bande passante Netlify';
+  $('pct').textContent = fmt(pct) + ' %';
+  $('sub').textContent = `${fmt(x.used, 1)} / ${fmt(x.included)} ${x.unit}`;
+  $('fill').style.width = Math.min(pct, 100) + '%';
+  $('cap').textContent = full ? 'Plafond atteint' : hits ? 'Plafond le ' + dfmt(cap) : 'OK jusqu’au ' + dfmt(end);
+  $('w').classList.toggle('warn', !!hits);
+  $('upd').textContent = 'Lu à ' + now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+}
+
+const API = 'https://api.netlify.com/api/v1';
+const store = { get: () => { try { return localStorage.getItem('nq-token'); } catch { return null; } },
+  set: v => { try { v ? localStorage.setItem('nq-token', v) : localStorage.removeItem('nq-token'); } catch {} } };
+
+// Lecture directe depuis le navigateur : le jeton reste sur cet appareil.
+async function direct(token) {
+  const get = async path => {
+    const r = await fetch(API + path, { headers: { Authorization: 'Bearer ' + token } });
+    if (r.status === 401) { store.set(null); throw new Error('Jeton refusé, recolle-le.'); }
+    if (!r.ok) throw new Error(path + ' → HTTP ' + r.status);
+    return r.json();
+  };
+  const accounts = await get('/accounts');
+  const acc = accounts[0];
+  if (!acc) throw new Error('Aucun compte trouvé.');
+  const c = acc.credits || acc.credit_usage;
+  if (c && c.included != null && c.used != null)
+    return { metric: 'Crédits', unit: 'crédits', used: +c.used, included: +c.included,
+      start: c.period_start_date || acc.billing_period_start_date, end: c.period_end_date || acc.billing_period_end_date };
+  const bw = await get('/accounts/' + acc.slug + '/bandwidth');
+  return { metric: 'Bande passante', unit: 'Go', used: bw.used / 1e9, included: bw.included / 1e9, start: bw.period_start_date, end: bw.period_end_date };
+}
+
+// Sur Netlify, la fonction /api/usage garde le jeton côté serveur.
+async function viaFunction() {
+  const r = await fetch('/api/usage', { cache: 'no-store' });
+  if (!(r.headers.get('content-type') || '').includes('json')) throw new Error('nofn');
+  const x = await r.json();
+  if (x.error) throw new Error(x.error);
+  return x;
+}
+
+function ask(msg) {
+  $('w').classList.add('ask');
+  $('pct').textContent = '–';
+  $('sub').textContent = 'Jeton Netlify nécessaire';
+  $('upd').textContent = msg || 'Il reste enregistré sur ce téléphone uniquement.';
+}
+
+async function load() {
+  try {
+    const token = store.get();
+    let x;
+    if (token) x = await direct(token);
+    else { try { x = await viaFunction(); } catch (e) { if (e.message === 'nofn') return ask(); throw e; } }
+    if (!(x.included > 0)) throw new Error('quota inconnu');
+    $('w').classList.remove('ask');
+    render(x);
+  } catch (e) {
+    if (!store.get() && /Jeton/.test(e.message)) return ask(e.message);
+    $('pct').textContent = '–';
+    $('sub').textContent = 'Lecture Netlify impossible';
+    $('cap').textContent = '';
+    $('upd').textContent = String(e.message || e);
+  }
+}
+
+$('f').addEventListener('submit', ev => {
+  ev.preventDefault();
+  store.set($('tok').value.trim());
+  $('tok').value = '';
+  $('sub').textContent = 'Connexion à Netlify…';
+  load();
+});
+
+load();
+setInterval(load, 5 * 60e3);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
+}
+</script>
+</body>
+</html>
