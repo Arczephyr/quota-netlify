@@ -1,0 +1,24 @@
+name: Quota Netlify
+on:
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  usage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/usage.mjs
+        env:
+          NETLIFY_TOKEN: ${{ secrets.NETLIFY_TOKEN }}
+      - name: Publie usage.json s'il a changé
+        run: |
+          git config user.name "quota-bot"
+          git config user.email "quota-bot@users.noreply.github.com"
+          git add usage.json
+          git diff --cached --quiet || (git commit -m "Mise à jour des crédits" && git push)
