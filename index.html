@@ -21,6 +21,8 @@ h1{margin:0;font:600 14px/1.2 "Inter Tight",sans-serif;color:var(--mut)}
 .bar{height:10px;border-radius:5px;background:var(--line);overflow:hidden}
 .bar i{display:block;height:100%;width:0;background:currentColor;border-radius:5px}
 #cap{margin:0;font:700 17px/1.25 "Inter Tight",sans-serif}
+#ops{margin:2px 0 0;font:600 14px/1.3 "Inter Tight",sans-serif}
+#ops:empty{display:none}
 #upd{margin:2px 0 0;font-size:12px;color:var(--mut);overflow-wrap:anywhere}
 .err #upd{font-size:13px;color:var(--ink)}
 .err #pct{display:none}
@@ -36,7 +38,7 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--red);outline-of
   <div><p id="pct">…</p><p id="sub">Connexion à Netlify…</p></div>
   <div class="bar"><i id="fill"></i></div>
   <form id="f"><input id="tok" type="password" autocomplete="off" placeholder="Colle ton jeton Netlify" aria-label="Jeton Netlify" required><button>Enregistrer</button></form>
-  <div><p id="cap"></p><p id="upd"></p></div>
+  <div><p id="cap"></p><p id="ops"></p><p id="upd"></p></div>
 </main>
 <script>
 {
@@ -59,7 +61,8 @@ function render(x) {
   $('fill').style.width = Math.min(pct, 100) + '%';
   $('cap').textContent = full ? 'Plafond atteint' : hits ? 'Plafond le ' + dfmt(cap) : 'OK jusqu’au ' + dfmt(end);
   $('w').classList.toggle('warn', !!hits);
-  $('upd').textContent = 'Lu à ' + now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) + (x.src ? ' · ' + x.src : '');
+  $('ops').textContent = x.ops ? `Réserve de secours : ${fmt(x.ops.left, 1)} / ${fmt(x.ops.total)} restants` : '';
+  $('upd').textContent = (x.opsDiag ? x.opsDiag + ' · ' : '') + 'Lu à ' + now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) + (x.src ? ' · ' + x.src : '');
 }
 
 const API = 'https://api.netlify.com/api/v1';
@@ -77,6 +80,17 @@ function findPair(o, path = '', depth = 0) {
   if (u && i) return { path, o, used: +o[u], included: +o[i], keys: u + '/' + i };
   for (const x of k) { const r = findPair(o[x], path ? path + '.' + x : x, depth + 1); if (r) return r; }
   return null;
+}
+// Cherche partout les champs qui pourraient décrire la réserve de secours.
+const OPS = /operat|reserve|fallback|grace|emergency|overage|top_?up|remaining|available/i;
+function scan(o, path = '', out = [], depth = 0) {
+  if (!o || typeof o !== 'object' || depth > 5) return out;
+  for (const k of Object.keys(o)) {
+    const p = path ? path + '.' + k : k;
+    if (OPS.test(k)) out.push(p + '=' + (o[k] && typeof o[k] === 'object' ? JSON.stringify(o[k]).slice(0, 120) : String(o[k])));
+    scan(o[k], p, out, depth + 1);
+  }
+  return out;
 }
 const KEYS = /credit|usage|limit|quota|band|plan|billing|period|capab/i;
 const keyList = o => Object.keys(o || {}).filter(k => KEYS.test(k)).sort((a, b) => /credit/i.test(b) - /credit/i.test(a) || /^ai_/i.test(a) - /^ai_/i.test(b)).join(', ') || 'aucun';
@@ -116,7 +130,13 @@ async function direct(token) {
           if (older || ds.length < 100) break;
         }
       }
-      return { metric: 'Crédits', unit: 'crédits', used: deploys * 15, included: plan, start, end,
+      // Réserve de secours : champ cherché dans le compte et /balance.
+      let bal = null; try { bal = await get('/accounts/' + (acc.id || acc.slug) + '/balance'); } catch {}
+      const found = scan({ account: acc, balance: bal });
+      const opsObj = (() => { for (const k of Object.keys(acc)) if (/operat|reserve|fallback|grace/i.test(k)) { const pr = findPair(acc[k]); if (pr) return pr; } return null; })();
+      const ops = opsObj ? { left: opsObj.included - opsObj.used, total: opsObj.included } : null;
+      return { metric: 'Crédits', unit: 'crédits', used: deploys * 15, included: plan, start, end, ops,
+        opsDiag: ops ? '' : 'réserve de secours non fournie par l’API · pistes : ' + (found.join(' · ') || 'aucune'),
         estimate: true, src: deploys + ' déploiement' + (deploys > 1 ? 's' : '') + ' en production × 15' };
     } catch (e) { notes.push('déploiements : ' + e.message); }
     throw new Error('plafond ' + plan + ' crédits trouvé, conso introuvable · ' + notes.join(' · '));
