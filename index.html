@@ -74,7 +74,7 @@ function findPair(o, path = '', depth = 0) {
   const k = Object.keys(o);
   const u = k.find(x => USED.includes(x.toLowerCase()) && isFinite(+o[x]) && o[x] !== null);
   const i = k.find(x => INCL.includes(x.toLowerCase()) && isFinite(+o[x]) && +o[x] > 0);
-  if (u && i) return { path, o, used: +o[u], included: +o[i] };
+  if (u && i) return { path, o, used: +o[u], included: +o[i], keys: u + '/' + i };
   for (const x of k) { const r = findPair(o[x], path ? path + '.' + x : x, depth + 1); if (r) return r; }
   return null;
 }
@@ -108,7 +108,7 @@ async function direct(token) {
         notes.push(label + ' : ' + typeof o); return null;
       }
       const pair = findPair(o);
-      if (pair) return { used: pair.used, included: pair.included, src: label + (pair.path ? '.' + pair.path : '') };
+      if (pair) return { used: pair.used, included: pair.included, src: label + (pair.path ? '.' + pair.path : '') + ' [' + pair.keys + ']' };
       const ks = Object.keys(o);
       const u = ks.find(k => /used|usage|consumed|spent/i.test(k) && num(o[k]));
       if (u) return { used: +o[u], included: plan, src: label + '.' + u };
