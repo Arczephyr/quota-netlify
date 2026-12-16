@@ -116,7 +116,8 @@ async function direct(token) {
     // L'API ne donne pas la vraie conso : on l'estime avec les déploiements en production
     // de la période (15 crédits chacun selon la grille Netlify), le poste principal d'un petit site.
     const since = start ? new Date(start) : null;
-    let deploys = 0;
+    let deploys = 0, before = 0, failed = 0;
+    const prev = since ? new Date(since.getFullYear(), since.getMonth() - 1, since.getDate()) : null;
     try {
       const sites = await get('/sites?filter=all&per_page=100');
       for (const site of sites) {
@@ -124,8 +125,14 @@ async function direct(token) {
           const ds = await get('/sites/' + site.id + '/deploys?per_page=100&page=' + page);
           let older = false;
           for (const d of ds) {
-            if (since && new Date(d.created_at) < since) { older = true; continue; }
-            if (d.context === 'production' && d.state === 'ready') deploys++;
+            const t = new Date(d.created_at), prod = d.context === 'production';
+            if (since && t < since) {
+              if (prev && t >= prev && prod && d.state === 'ready') before++;
+              if (prev && t < prev) older = true;
+              continue;
+            }
+            if (prod && d.state === 'ready') deploys++;
+            else if (prod) failed++;
           }
           if (older || ds.length < 100) break;
         }
@@ -137,7 +144,8 @@ async function direct(token) {
       const ops = opsObj ? { left: opsObj.included - opsObj.used, total: opsObj.included } : null;
       return { metric: 'Crédits', unit: 'crédits', used: deploys * 15, included: plan, start, end, ops,
         opsDiag: ops ? '' : 'réserve de secours non fournie par l’API · pistes : ' + (found.join(' · ') || 'aucune'),
-        estimate: true, src: deploys + ' déploiement' + (deploys > 1 ? 's' : '') + ' en production × 15' };
+        estimate: true, src: deploys + ' déploiement' + (deploys > 1 ? 's' : '') + ' en production × 15 depuis le ' + (since ? dfmt(since) : '?')
+          + ' (' + sites.length + ' site' + (sites.length > 1 ? 's' : '') + ', ' + failed + ' échoué' + (failed > 1 ? 's' : '') + ', période d’avant : ' + before + ')' };
     } catch (e) { notes.push('déploiements : ' + e.message); }
     throw new Error('plafond ' + plan + ' crédits trouvé, conso introuvable · ' + notes.join(' · '));
   }
