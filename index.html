@@ -92,20 +92,35 @@ async function direct(token) {
   const accounts = await get('/accounts');
   const acc = accounts[0];
   if (!acc) throw new Error('Aucun compte trouvé.');
-  const notes = ['champs compte : ' + keyList(acc)];
-  // Champs à plat du type credits_used / credits_included (hors limites IA).
-  const flat = (() => {
-    const ks = Object.keys(acc).filter(k => /credit/i.test(k) && !/^ai_/i.test(k) && acc[k] !== null && acc[k] !== '' && isFinite(+acc[k]));
-    const u = ks.find(k => /used|usage|consumed|spent/i.test(k));
-    const i = ks.find(k => /included|limit|quota|total|allowance|allotment/i.test(k) && +acc[k] > 0);
-    return u && i ? { o: acc, used: +acc[u], included: +acc[i] } : null;
-  })();
-  const credits = flat || Object.keys(acc).filter(k => /credit/i.test(k)).map(k => findPair(acc[k], k)).find(Boolean);
+  const notes = [];
+  const start = acc.current_usage_period_start || acc.current_billing_period_start;
+  const end = acc.next_usage_period_start || acc.next_billing_period_start;
+  const plan = +acc.plan_credits > 0 ? +acc.plan_credits : null;
+  const allKeys = o => o && typeof o === 'object' ? Object.keys(o).join(', ') || 'vide' : String(o);
+
+  // Formules à crédits : le plafond est plan_credits, la conso est à chercher dans /balance.
+  if (plan) {
+    for (const ep of ['balance', 'subscription']) {
+      let d;
+      try { d = await get('/accounts/' + (acc.id || acc.slug) + '/' + ep); } catch (e) { notes.push(e.message); continue; }
+      const pair = findPair(d);
+      if (pair) return { metric: 'Crédits', unit: 'crédits', used: pair.used, included: pair.included, start, end };
+      const flatU = d && Object.keys(d).find(k => /used|usage|consumed|spent/i.test(k) && isFinite(+d[k]) && d[k] !== null);
+      if (flatU) return { metric: 'Crédits', unit: 'crédits', used: +d[flatU], included: plan, start, end };
+      const rem = d && Object.keys(d).find(k => /remaining|balance|available|left/i.test(k) && isFinite(+d[k]) && d[k] !== null);
+      if (rem) return { metric: 'Crédits', unit: 'crédits', used: Math.max(plan - +d[rem], 0), included: plan, start, end };
+      notes.push(ep + ' : ' + allKeys(d));
+    }
+    notes.push('capabilities : ' + allKeys(acc.capabilities));
+    throw new Error('plafond ' + plan + ' crédits trouvé, conso introuvable · ' + notes.join(' · '));
+  }
+
+  notes.push('champs compte : ' + keyList(acc));
+  const credits = Object.keys(acc).filter(k => /credit/i.test(k)).map(k => findPair(acc[k], k)).find(Boolean);
   if (credits) {
     const c = credits.o;
     return { metric: 'Crédits', unit: 'crédits', used: credits.used, included: credits.included,
-      start: c.period_start_date || c.period_start || acc.billing_period_start_date,
-      end: c.period_end_date || c.period_end || acc.billing_period_end_date };
+      start: c.period_start_date || c.period_start || start, end: c.period_end_date || c.period_end || end };
   }
   try {
     const bw = await get('/accounts/' + acc.slug + '/bandwidth');
