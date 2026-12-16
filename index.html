@@ -55,9 +55,9 @@ function render(x) {
   const full = x.used >= x.included, hits = full || (cap && cap < end);
   $('t').textContent = x.metric === 'Crédits' ? 'Crédits Netlify' : 'Bande passante Netlify';
   $('pct').textContent = fmt(pct) + ' %';
-  $('sub').textContent = `${fmt(x.used, 1)} / ${fmt(x.included)} ${x.unit}`;
+  $('sub').textContent = x.exceeded ? `${fmt(x.included)} ${x.unit} du mois utilisés` : `${fmt(x.used, 1)} / ${fmt(x.included)} ${x.unit}`;
   $('fill').style.width = Math.min(pct, 100) + '%';
-  $('cap').textContent = full ? 'Plafond atteint' : hits ? 'Plafond le ' + dfmt(cap) : 'OK jusqu’au ' + dfmt(end);
+  $('cap').textContent = x.exceeded ? 'Mois épuisé · réserve de secours jusqu’au ' + dfmt(end) : full ? 'Plafond atteint' : hits ? 'Plafond le ' + dfmt(cap) : 'OK jusqu’au ' + dfmt(end);
   $('w').classList.toggle('warn', !!hits);
   $('upd').textContent = 'Lu à ' + now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) + (x.src ? ' · ' + x.src : '');
 }
@@ -122,9 +122,14 @@ async function direct(token) {
       try { const d = await get('/accounts/' + (acc.id || acc.slug) + '/balance'); got = fromObj(d && 'balance' in d ? d.balance : d, 'balance'); }
       catch (e) { notes.push(e.message); }
     }
+    const ex = [acc.usages_exceeded, acc.configurable_limits_exceeded, acc.sites_with_usage_exceeded];
+    const full = v => Array.isArray(v) ? v.length > 0 : v && typeof v === 'object' ? Object.keys(v).length > 0 : !!v;
+    const exceeded = ex.some(full);
     let raw = '';
-    try { raw = ' · credits=' + JSON.stringify((acc.capabilities || {}).credits).slice(0, 400); } catch {}
+    try { raw += ' · exceeded=' + JSON.stringify({ u: acc.usages_exceeded, c: acc.configurable_limits_exceeded, s: acc.sites_with_usage_exceeded }).slice(0, 300); } catch {}
+    try { raw += ' · credits=' + JSON.stringify((acc.capabilities || {}).credits).slice(0, 400); } catch {}
     try { const d = await get('/accounts/' + (acc.id || acc.slug) + '/balance'); raw += ' · balance=' + JSON.stringify(d).slice(0, 300); } catch {}
+    if (exceeded) return { metric: 'Crédits', unit: 'crédits', used: plan, included: plan, start, end, exceeded: true, src: 'usages_exceeded' + raw };
     if (got) return { metric: 'Crédits', unit: 'crédits', used: got.used, included: got.included, start, end, src: got.src + raw };
     throw new Error('plafond ' + plan + ' crédits trouvé, conso introuvable · ' + notes.join(' · '));
   }
